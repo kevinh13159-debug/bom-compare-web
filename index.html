@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <title>BOM 比對（FAIL 料號）— Worker 版</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif; margin: 24px; }
+    h1 { margin-bottom: 8px; }
+    #log { white-space: pre-wrap; background:#f6f8fa; padding:12px; border-radius:8px; min-height:60px; border:1px solid #e1e4e8; }
+    .ok { color:#0b7; } .err { color:#c00; } .info { color:#0366d6; }
+    .row { margin: 12px 0; }
+    button { padding:8px 14px; font-size:14px; }
+  </style>
+</head>
+<body>
+  <h1>BOM 比對（僅 FAIL 料號的 A/B 元件位置差異）— 不阻塞 UI</h1>
+  <p>上傳 <code>.xlsx</code> → 按「開始分析」→ Worker 在背景跑 Python，完成後自動下載 <b>BOM difference.xlsx</b>。</p>
+
+  <div class="row">
+    <input id="file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+    <button id="run" disabled>開始分析</button>
+  </div>
+
+  <div id="log"></div>
+
+  <script type="module">
+    const logEl = document.getElementById('log');
+    const log = (msg, cls="") => { logEl.innerHTML += (cls ? `<span class="${cls}">${msg}</span>` : msg) + "\n"; };
+
+    // 建立 Web Worker（與本檔同資料夾）
+    const worker = new Worker('./py-worker.mjs', { type: 'module' });
+
+    // 監聽 Worker 訊息
+    worker.onmessage = (e) => {
+      const { type } = e.data || {};
+      if (type === 'log') {
+        log(e.data.message, e.data.level || 'info');
+      } else if (type === 'done') {
+        const bytes = new Uint8Array(e.data.bytes); // 取回結果 bytes
+        const blob  = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+        const a     = document.createElement("a");
+        a.href      = URL.createObjectURL(blob);
+        a.download  = "BOM difference.xlsx";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(a.href);
+        log("💾 已下載：BOM difference.xlsx", "ok");
+        runBtn.disabled = false;
+      } else if (type === 'error') {
+        log("❌ Worker 錯誤：" + e.data.message, "err");
+        console.error(e.data.detail || e.data.message);
+        runBtn.disabled = false;
+      }
+    };
+
+    const fileInput = document.getElementById("file");
+    const runBtn    = document.getElementById("run");
+
+    fileInput.addEventListener("change", () => {
+      runBtn.disabled = !fileInput.files?.[0];
+    });
+
+    runBtn.addEventListener("click", async () => {
+      const f = fileInput.files?.[0];
+      if (!f) return;
+      runBtn.disabled = true;
+      logEl.textContent = ""; // 清空舊 log
+
+      // 讀入檔案為 ArrayBuffer，使用 Transferable 轉移所有權（零拷貝）
+      const buf = await f.arrayBuffer();
+      worker.postMessage({ type: 'analyze', fileName: f.name, buffer: buf }, [buf]);
+      log(`📄 已送往背景運算：${f.name}（交由 Web Worker 執行）`, "info");
+    });
+  </script>
+</body>
+</html>
